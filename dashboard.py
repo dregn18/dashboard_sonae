@@ -1,3 +1,4 @@
+
 """Dashboard de saúde ocupacional - Sonae.
 
 Requer: streamlit, streamlit-option-menu, pandas, numpy, plotly, scipy, openpyxl.
@@ -68,6 +69,13 @@ def normalizar_texto(v, omisso="Não indicado"):
         return omisso
     s = re.sub(r"\s+", " ", str(v)).strip()
     return s if s.lower() not in {"", "nan", "none", "nat", "<na>", "-", "n/a"} else omisso
+
+
+def chave_normalizada(v):
+    """Normaliza texto para comparação, ignorando acentos e maiúsculas."""
+    s = normalizar_texto(v).upper()
+    s = unicodedata.normalize("NFKD", s)
+    return "".join(c for c in s if not unicodedata.combining(c))
 
 
 def numero(serie):
@@ -169,16 +177,42 @@ def normalizar_rh(d):
     dep = d["Departamento"] if "Departamento" in d else pd.Series(pd.NA, index=d.index)
     d["Departamento"] = dep.map(lambda v: normalizar_texto(v).upper())
     d["Departamento"] = d["Departamento"].replace({"BAZAAR": "BAZAR", "ARMAZEM": "ARMAZÉM", "NAO ALIMENTAR": "NÃO ALIMENTAR"})
+
     s = d.get("Unidade organizacional")
     if s is None:
         s = d.get("UO NOVA")
     if s is None:
         s = pd.Series(pd.NA, index=d.index)
-    d["Seccao"] = s.map(lambda v: normalizar_texto(v).upper())
+
+    # Harmonização das secções:
+    # - Cafetaria Continente + Cozinha Continente -> Cozinha e Cafetaria Continente
+    # - Especialistas em Beleza -> Especialistas
+    def normalizar_seccao(v):
+        original = normalizar_texto(v).upper()
+        chave = chave_normalizada(original)
+
+        if chave in {
+            "CAFETARIA CONTINENTE",
+            "COZINHA CONTINENTE",
+            "COZINHA E CAFETARIA CONTINENTE",
+        }:
+            return "COZINHA E CAFETARIA CONTINENTE"
+
+        if chave in {
+            "ESPECIALISTAS EM BELEZA",
+            "ESPECIALISTAS",
+        }:
+            return "ESPECIALISTAS"
+
+        return original
+
+    d["Seccao"] = s.map(normalizar_seccao)
+
     fontes = [c for c in ["Turnob", "Turno", "TURNO"] if c in d]
     t = pd.Series(pd.NA, index=d.index, dtype="object")
     for col in fontes:
         t = t.fillna(d[col])
+
     def turno(v):
         s = normalizar_texto(v).upper()
         s = unicodedata.normalize("NFKD", s)
@@ -188,6 +222,7 @@ def normalizar_rh(d):
         if s.startswith("NOITE"): return "Noite"
         if s.startswith("VARIADO") or s.startswith("ROTAT"): return "Variado"
         return "Não indicado"
+
     d["Turno"] = t.map(turno)
     return d
 
@@ -409,14 +444,15 @@ def barras_distribuicao(df, col, nome, ordem=None):
     plotar(fig, altura=370, legenda=False)
 
 
-def barras_categorias(df, indicador, tipo, key, ordem=None):
+def barras_categorias(df, indicador, tipo, key, ordem=None, grupo_inicial="Departamento"):
     import streamlit as st
     st.subheader(f"{tipo} por estrutura organizacional")
     if indicador not in df:
         st.info("Classificação indisponível.")
         return
     opts = [v for v in ["Departamento", "Secção", "Turno", "Local"] if CATEGORIAS[v] in df]
-    por = st.selectbox("Comparar por", opts, key=key)
+    ini = opts.index(grupo_inicial) if grupo_inicial in opts else 0
+    por = st.selectbox("Comparar por", opts, index=ini, key=key)
     gp = CATEGORIAS[por]
     aux = df[[gp, indicador]].dropna()
     aux = aux[aux[gp].ne("Não indicado")]
@@ -720,6 +756,20 @@ def ui():
         with r:
             st.subheader("Qualidade subjetiva do sono")
             barras_distribuicao(df, "Qualidade_Sono", "qualidade do sono", ["Muito boa", "Bastante boa", "Bastante má", "Muito má"])
+
+        # Novo gráfico: distribuição da qualidade subjetiva do sono por turno.
+        # As barras mostram percentagens dentro de cada turno, permitindo comparar
+        # a distribuição das respostas independentemente da dimensão dos grupos.
+        st.subheader("Qualidade subjetiva do sono por turno")
+        barras_categorias(
+            df,
+            "Qualidade_Sono",
+            "Qualidade do sono",
+            "sono_qual_turno",
+            ["Muito boa", "Bastante boa", "Bastante má", "Muito má"],
+            grupo_inicial="Turno",
+        )
+
         painel_comparacao(df, {"Horas de sono": "Horas de Sono", "Carga de sintomas": "Carga de Dor", "Força dorsal": "Forca_Dorsal_Max", "Força palmar": "Forca_Palmar_Media"}, "sono_org", grupo_inicial="Turno")
         st.subheader("Sono e outros indicadores")
         l, r = st.columns(2)
@@ -833,6 +883,7 @@ def ui():
                     st.dataframe(tabela.round(2), hide_index=True, use_container_width=True)
 
     st.divider()
+
 
 if __name__ == "__main__":
     ui()
