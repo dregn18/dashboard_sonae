@@ -26,7 +26,7 @@ ARQUIVOS = {
     "Alameda_ALL.xlsx": {"nome": "Antas", "recolhas": "Dados Recolhas", "rh": "Folha2"},
     "Gaia_ALL.xlsx": {"nome": "GaiaShopping", "recolhas": "Folha1", "rh": "Turnos"},
     "Norte_ALL.xlsx": {"nome": "NorteShopping", "recolhas": "Dados recolhas", "rh": "Turnos"},
-    "valongo_All.xlsx": {"nome": "Valongo", "recolhas": "Recolhas", "rh": "Turnos"},
+    "valongo_All_corrigido.xlsx": {"nome": "Valongo", "recolhas": "Recolhas", "rh": "Turnos"},
 }
 
 REGIOES = {
@@ -98,9 +98,14 @@ def ler_aba(xls, nomes):
         d.columns = [str(c).strip() for c in d.columns]
         by_lower = {c.casefold(): c for c in d.columns}
         idcol = next((by_lower.get(n.casefold()) for n in ["ID", "Código do Participante"] if n.casefold() in by_lower), None)
-        if idcol is None and real.strip().casefold() == "turnos" and "Unnamed: 2" in d.columns:
-            # Valongo: a terceira coluna é o ID de RH que corresponde às recolhas.
-            idcol = "Unnamed: 2"
+        
+        # Inteligência extra para Valongo: o Excel antigo usava Unnamed: 2, o novo usa Unnamed: 0
+        if idcol is None and real.strip().casefold() == "turnos":
+            if "Unnamed: 2" in d.columns and "Unnamed: 1" in d.columns:
+                idcol = "Unnamed: 2"
+            elif "Unnamed: 0" in d.columns:
+                idcol = "Unnamed: 0"
+                
         if idcol is not None:
             d = d.rename(columns={idcol: "ID"})
             d["ID"] = id_limpo(d["ID"])
@@ -113,8 +118,6 @@ def normalizar_recolhas(d):
     if d.empty:
         return d
     d = d.copy()
-    # A sequência de 37 colunas está presente nos quatro ficheiros; em Valongo
-    # os nomes dos testes repetem-se ('Teste 1', 'M', etc.), daí o uso posicional.
     if len(d.columns) >= 37 and "ID" in d.columns and d.columns[2] == "ID":
         c = list(d.columns)
         nomes = {
@@ -155,7 +158,6 @@ def normalizar_recolhas(d):
     if flex:
         media = d[flex].where(d[flex].apply(lambda s: s.between(-50, 100))).mean(axis=1)
         d["Flexibilidade"] = d["Flexibilidade"].where(d["Flexibilidade"].between(-50, 100)).fillna(media)
-    # Em Valongo há cabeçalhos repetidos como "D" nos testes acessórios.
     d = d.loc[:, ~d.columns.duplicated()].copy()
     return d
 
@@ -188,11 +190,9 @@ def normalizar_rh(d):
         s = unicodedata.normalize("NFKD", s)
         s = "".join(c for c in s if not unicodedata.combining(c))
 
-        # Unificar todas as designações relacionadas com cafetaria e cozinha
         if "CAFETARIA" in s or "COZINHA CNT" in s or "COZINHA CONTINENTE" in s:
             return "CAFETARIA E COZINHA CNT"
 
-        # Unificar todas as designações de especialistas (como BELEZA, TEXTIL, VINHOS, etc)
         if s.startswith("ESPECIALISTAS"):
             return "ESPECIALISTAS"
 
@@ -249,7 +249,6 @@ def normalizar_sono(d):
     if d.empty:
         return d
     if "P4" in d:
-        # P4 foi corrigido manualmente nos Excel. Não converter 730 -> 7:30.
         d["Horas de Sono"] = numero(d["P4"]).where(lambda x: x.between(2, 14))
     if "P6" in d:
         escala = {0: "Muito boa", 1: "Bastante boa", 2: "Bastante má", 3: "Muito má"}
@@ -287,13 +286,10 @@ def carregar_dados(pasta=None):
                 medas = normalizar_medas(ler_aba(xls, ["MEDAS"]))
                 sono = normalizar_sono(ler_aba(xls, ["Sono"]))
                 nordico = normalizar_nordico(ler_aba(xls, ["Nordico", "Nórdico"]))
-            
             if rh.empty:
                 diagnostico.append(f"{cfg['nome']}: recursos humanos não encontrados")
                 continue
             
-            # A base de integração é a folha de RH (Turnos). 
-            # Desta forma garantimos que os totais mantêm-se fiéis aos funcionários (ex: 169 em Gaia, 129 no Norte, 97 nas Antas).
             merged = rh
             for tbl in [rec, ipaq, medas, sono, nordico]:
                 if tbl.empty:
@@ -563,15 +559,15 @@ def ui():
 
     dados, faltam, avisos = ler()
     if dados.empty:
-        st.error("Não foi possível carregar dados. Coloca os quatro ficheiros Excel na pasta do dashboard.")
+        st.error("Não foi possível carregar dados. Coloca os ficheiros Excel na pasta do dashboard.")
         for a in faltam + avisos:
             st.write(a)
         return
 
     paginas = ["Visão Geral", "Avaliação Física", "Mapa de Sintomas",
-               "Sono e Recuperação", "Estilo de Vida", "Análise Individual"]
+               "Sono e Recuperação", "Estilo de Vida", "Cruzamento de Dados", "Análise Individual"]
     icons = ["people-fill", "activity", "clipboard2-pulse", "moon-stars",
-             "apple", "person-bounding-box"]
+             "apple", "diagram-3", "person-bounding-box"]
     with st.sidebar:
         if Path("sv.png").exists():
             st.image("sv.png", use_container_width=True)
@@ -816,9 +812,65 @@ def ui():
             with r:
                 associacao(df, "MEDAS_Score", "IMC_Calculado", "Dieta mediterrânica e IMC")
 
+    elif menu == "Cruzamento de Dados":
+        st.title("🔀 Exploração Analítica Interativa")
+        st.markdown("Utilize esta secção para investigar como diferentes métricas de saúde e estilo de vida interagem entre si na sua equipa.")
+        
+        tab1, tab2, tab3 = st.tabs(["Gráfico de Dispersão Livre", "Matriz de Correlações (Heatmap)", "Comparações por Categoria"])
+        
+        possiveis_num = ['Idade', 'IMC_Calculado', 'Gordura_Calculada', 'Forca_Palmar_Media', 'Forca_Dorsal_Max', 'Flexibilidade', 'Horas de Sono', 'Carga de Dor', 'IPAQ_MET', 'MEDAS_Score']
+        num_cols = [c for c in possiveis_num if c in df.columns]
+        
+        cat_cols = ['Local']
+        if 'Qualidade_Sono' in df.columns: cat_cols.append('Qualidade_Sono')
+        if 'Sexo' in df.columns: cat_cols.append('Sexo')
+        if 'Turno' in df.columns: cat_cols.append('Turno')
+        if 'Departamento' in df.columns: cat_cols.append('Departamento')
+        
+        with tab1:
+            st.markdown("##### Construa o seu gráfico cruzando duas variáveis à escolha:")
+            cx1, cx2, cx3 = st.columns(3)
+            var_x = cx1.selectbox("Eixo Horizontal (X):", num_cols, index=0)
+            var_y = cx2.selectbox("Eixo Vertical (Y):", num_cols, index=len(num_cols)-1 if len(num_cols)>1 else 0)
+            var_color = cx3.selectbox("Agrupar Cores por:", cat_cols, index=0)
+            
+            if var_x and var_y:
+                d_cruz = df.dropna(subset=[var_x, var_y]).copy()
+                if not d_cruz.empty:
+                    fig_scatter = px.scatter(d_cruz, x=var_x, y=var_y, color=var_color, hover_name='ID', 
+                                             title=f"Relação entre {var_x} e {var_y}")
+                    fig_scatter.update_traces(marker=dict(size=9, opacity=0.7, line=dict(width=.5, color="white")))
+                    plotar(fig_scatter, altura=450, legenda=True)
+                else:
+                    st.info("Sem dados suficientes para estas variáveis.")
+
+        with tab2:
+            st.markdown("##### Mapa de Calor de Correlações (Variáveis Numéricas)")
+            st.info("Quanto mais azul, maior a correlação positiva (crescem juntas). Quanto mais vermelho, correlação inversa (uma sobe, a outra desce).")
+            if len(num_cols) > 1:
+                df_corr = df[num_cols].corr()
+                fig_corr = px.imshow(df_corr, text_auto=".2f", color_continuous_scale="RdBu_r", aspect="auto", origin="lower")
+                plotar(fig_corr, altura=550, legenda=False)
+            else:
+                st.info("Não existem variáveis numéricas suficientes para calcular correlações.")
+            
+        with tab3:
+            st.markdown("##### Comparações de Distribuição (Boxplot)")
+            cc1, cc2 = st.columns(2)
+            box_y = cc1.selectbox("Métrica Numérica a Avaliar:", num_cols, index=num_cols.index('Carga de Dor') if 'Carga de Dor' in num_cols else 0)
+            box_x = cc2.selectbox("Dividir em Categorias por:", cat_cols, index=0)
+            
+            if box_x and box_y:
+                d_box = df.dropna(subset=[box_x, box_y]).copy()
+                d_box = d_box[d_box[box_x].ne("Não indicado")]
+                if not d_box.empty:
+                    fig_box = px.box(d_box, x=box_x, y=box_y, color=box_x, points="all", title=f"Distribuição de {box_y} por {box_x}", color_discrete_sequence=CORES)
+                    plotar(fig_box, altura=450, legenda=False)
+                else:
+                    st.info("Sem dados suficientes para esta comparação.")
+
     elif menu == "Análise Individual":
         st.title("Análise individual")
-        # ID só é apresentado nesta página, não nos painéis agregados.
         op = df[["ID", "Local"]].drop_duplicates().copy()
         op["Escolha"] = op["Local"].astype(str) + " - " + op["ID"].astype(str)
         op = op.sort_values("Escolha")
@@ -837,9 +889,6 @@ def ui():
                 cx.metric(titulo, f"{float(v):.1f}" if pd.notna(v) and isinstance(v, (int, float, np.number)) else "-")
         regioes = [x for x in REGIOES.values() if x in df]
         if regioes:
-            # A mediana não representa bem o perfil coletivo quando mais de metade
-            # dos participantes reporta 0 sintomas na maioria das regiões.
-            # Comparar com a MÉDIA das respostas válidas, como na versão anterior.
             individuo = pd.to_numeric(p[regioes], errors="coerce")
             matriz = df[regioes].apply(pd.to_numeric, errors="coerce")
             media = matriz.mean(axis=0, skipna=True)
@@ -848,8 +897,6 @@ def ui():
             if not individuo.notna().any():
                 st.info("Este colaborador não tem respostas válidas do Questionário Nórdico.")
             else:
-                # Não transformar respostas em falta em zeros: 0 significa ausência
-                # de sintomas, enquanto um valor em falta não foi avaliado.
                 valor_ind = [float(v) if pd.notna(v) else None for v in individuo]
                 valor_ref = [float(v) if pd.notna(v) else None for v in media]
                 eixos = regioes + [regioes[0]]
