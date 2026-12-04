@@ -191,6 +191,10 @@ def normalizar_rh(d):
         # Unificar todas as designações relacionadas com cafetaria e cozinha
         if "CAFETARIA" in s or "COZINHA CNT" in s or "COZINHA CONTINENTE" in s:
             return "CAFETARIA E COZINHA CNT"
+            
+        # Unificar todas as designações de especialistas
+        if s.startswith("ESPECIALISTAS"):
+            return "ESPECIALISTAS"
 
         return s
 
@@ -860,6 +864,7 @@ def ui():
                     st.dataframe(tabela.round(2), hide_index=True, use_container_width=True)
 
     st.divider()
+
 
 if __name__ == "__main__":
     ui()
