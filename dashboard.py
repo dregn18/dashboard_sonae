@@ -1,4 +1,3 @@
-
 """Dashboard de saúde ocupacional - Sonae.
 
 Requer: streamlit, streamlit-option-menu, pandas, numpy, plotly, scipy, openpyxl.
@@ -184,27 +183,16 @@ def normalizar_rh(d):
     if s is None:
         s = pd.Series(pd.NA, index=d.index)
 
-    # Harmonização das secções:
-    # - Cafetaria Continente + Cozinha Continente -> Cozinha e Cafetaria Continente
-    # - Especialistas em Beleza -> Especialistas
     def normalizar_seccao(v):
-        original = normalizar_texto(v).upper()
-        chave = chave_normalizada(original)
+        s = normalizar_texto(v).upper()
+        s = unicodedata.normalize("NFKD", s)
+        s = "".join(c for c in s if not unicodedata.combining(c))
 
-        if chave in {
-            "CAFETARIA CONTINENTE",
-            "COZINHA CONTINENTE",
-            "COZINHA E CAFETARIA CONTINENTE",
-        }:
-            return "COZINHA E CAFETARIA CONTINENTE"
+        # Unificar todas as designações relacionadas com cafetaria e cozinha
+        if "CAFETARIA" in s or "COZINHA CNT" in s or "COZINHA CONTINENTE" in s:
+            return "CAFETARIA E COZINHA CNT"
 
-        if chave in {
-            "ESPECIALISTAS EM BELEZA",
-            "ESPECIALISTAS",
-        }:
-            return "ESPECIALISTAS"
-
-        return original
+        return s
 
     d["Seccao"] = s.map(normalizar_seccao)
 
@@ -514,8 +502,6 @@ def associacao(df, x, y, titulo, cor="Local"):
                      opacity=.72, color_discrete_sequence=CORES)
     fig.update_traces(marker=dict(size=8, line=dict(color="white", width=.5)))
     plotar(fig, altura=370)
-    magnitude = "fraca" if abs(rho) < .3 else "moderada" if abs(rho) < .6 else "elevada"
-    direcao = "positiva" if rho > 0 else "negativa" if rho < 0 else "nula"
 
 
 def mapa_sintomas(df, grupo="Departamento"):
@@ -757,9 +743,6 @@ def ui():
             st.subheader("Qualidade subjetiva do sono")
             barras_distribuicao(df, "Qualidade_Sono", "qualidade do sono", ["Muito boa", "Bastante boa", "Bastante má", "Muito má"])
 
-        # Novo gráfico: distribuição da qualidade subjetiva do sono por turno.
-        # As barras mostram percentagens dentro de cada turno, permitindo comparar
-        # a distribuição das respostas independentemente da dimensão dos grupos.
         st.subheader("Qualidade subjetiva do sono por turno")
         barras_categorias(
             df,
@@ -823,7 +806,6 @@ def ui():
 
     elif menu == "Análise Individual":
         st.title("Análise individual")
-        # ID só é apresentado nesta página, não nos painéis agregados.
         op = df[["ID", "Local"]].drop_duplicates().copy()
         op["Escolha"] = op["Local"].astype(str) + " - " + op["ID"].astype(str)
         op = op.sort_values("Escolha")
@@ -842,9 +824,6 @@ def ui():
                 cx.metric(titulo, f"{float(v):.1f}" if pd.notna(v) and isinstance(v, (int, float, np.number)) else "-")
         regioes = [x for x in REGIOES.values() if x in df]
         if regioes:
-            # A mediana não representa bem o perfil coletivo quando mais de metade
-            # dos participantes reporta 0 sintomas na maioria das regiões.
-            # Comparar com a MÉDIA das respostas válidas, como na versão anterior.
             individuo = pd.to_numeric(p[regioes], errors="coerce")
             matriz = df[regioes].apply(pd.to_numeric, errors="coerce")
             media = matriz.mean(axis=0, skipna=True)
@@ -853,8 +832,6 @@ def ui():
             if not individuo.notna().any():
                 st.info("Este colaborador não tem respostas válidas do Questionário Nórdico.")
             else:
-                # Não transformar respostas em falta em zeros: 0 significa ausência
-                # de sintomas, enquanto um valor em falta não foi avaliado.
                 valor_ind = [float(v) if pd.notna(v) else None for v in individuo]
                 valor_ref = [float(v) if pd.notna(v) else None for v in media]
                 eixos = regioes + [regioes[0]]
@@ -883,7 +860,6 @@ def ui():
                     st.dataframe(tabela.round(2), hide_index=True, use_container_width=True)
 
     st.divider()
-
 
 if __name__ == "__main__":
     ui()
